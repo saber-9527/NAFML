@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-score_wetlab30.py —— 用 M0–M4 五个模型给 Wetlab_30_star_design_v5 打分
+score_wetlab30.py —— 用 411-only XGB (M0) 给 Wetlab_30_star_design_v5 打分
 
 输入: data/wetlab/Wetlab_30_star_design_v5_CN.csv  (30 对, 含旧模型分)
-模型: M0..M4, 定义与 fit_full/transform 逐字复制自 multi_model_candidates.py
-      (同一冻结框架: nonadd_raw, K=580, XGB max_depth=6/n_estimators=300, seed=42)
-      M0 = 纯411 ; M1..M4 = 411+157 @ w=0.1/0.2/0.3/1.0 (157 对为标注真阴性)
+模型: M0 = 纯 411 标注对训练 (nonadd_raw, K=580, XGB max_depth=6/n_estimators=300, seed=42)
+      fit_full/transform 配方与 model_benchmark 冻结框架一致。
 
 特征: nonadd_raw = combo - single_a - single_b, 反应顺序 = models/reaction_index.json
 输出: data/outputs/predictions/wetlab30_scored.csv + wetlab30_scored_report.txt
@@ -96,13 +95,11 @@ for m in missing:
     w("  !! 缺 MOMA: %s %s" % m)
 Xc = np.vstack(cands)
 
-# ---------------- 训练数据 ----------------
+# ---------------- 训练数据 (仅 411 标注对) ----------------
 z = np.load(BENCH / "features" / "feature_blocks.npz", allow_pickle=True)
 X411 = z["current__nonadd_raw"].astype(np.float64)
 y411 = z["y"].astype(int)
-ext = np.load(DATA / "ext_157_nonadd_raw.npz", allow_pickle=True)
-X157 = ext["X_nonadd_raw"].astype(np.float64)
-n411, n157 = len(y411), len(X157)
+n411 = len(y411)
 
 
 def fit_full(X, y, sw=None):
@@ -135,30 +132,17 @@ def transform(X, ik, isel):
     return Xk[:, [pos[int(c)] for c in isel]]
 
 
-X2 = np.vstack([X411, X157])
-y2 = np.concatenate([y411, np.zeros(n157, dtype=int)])
-is_ext = np.array([False] * n411 + [True] * n157)
-MODELS = [("M0_411only", X411, y411, None, "纯411"),
-          ("M1_w0p1", X2, y2, np.where(is_ext, 0.1, 1.0), "411+157 @w=0.1"),
-          ("M2_w0p2", X2, y2, np.where(is_ext, 0.2, 1.0), "411+157 @w=0.2"),
-          ("M3_w0p3", X2, y2, np.where(is_ext, 0.3, 1.0), "411+157 @w=0.3"),
-          ("M4_w1p0", X2, y2, np.where(is_ext, 1.0, 1.0), "411+157 @w=1.0")]
-
+clf, ik, isel = fit_full(X411, y411)
 res = pd.DataFrame(meta)
-for tag, X, y, sw, desc in MODELS:
-    clf, ik, isel = fit_full(X, y, sw)
-    res[tag] = clf.predict_proba(transform(Xc, ik, isel))[:, 1]
-    w("[%s] %s | n=%d | 30对: 中位 %.4f 最大 %.4f >=0.99 %d >=0.9 %d" % (
-        tag, desc, len(y), res[tag].median(), res[tag].max(),
-        int((res[tag] >= 0.99).sum()), int((res[tag] >= 0.9).sum())))
+res["M0_411only"] = clf.predict_proba(transform(Xc, ik, isel))[:, 1]
+w("[M0_411only] 纯411 | n=%d | 30对: 中位 %.4f 最大 %.4f >=0.99 %d >=0.9 %d" % (
+    n411, res["M0_411only"].median(), res["M0_411only"].max(),
+    int((res["M0_411only"] >= 0.99).sum()), int((res["M0_411only"] >= 0.9).sum())))
 
-mtags = [m[0] for m in MODELS]
-res["均值"] = res[mtags].mean(axis=1)
-res["最小"] = res[mtags].min(axis=1)
-res["n_ge099"] = (res[mtags] >= 0.99).sum(axis=1)
-res["n_ge09"] = (res[mtags] >= 0.9).sum(axis=1)
+res["n_ge099"] = (res["M0_411only"] >= 0.99).astype(int)
+res["n_ge09"] = (res["M0_411only"] >= 0.9).astype(int)
 res["旧模型_差"] = res["M0_411only"] - pd.to_numeric(res["旧模型分"], errors="coerce")
-res = res.sort_values(["n_ge099", "均值"], ascending=False)
+res = res.sort_values(["n_ge099", "M0_411only"], ascending=False)
 
 # 与旧模型的排序一致性
 old = pd.to_numeric(res["旧模型分"], errors="coerce")
@@ -173,40 +157,31 @@ w("  Spearman %.4f | Pearson %.4f | 平均|Δ| %.4f" % (
 res.to_csv(OUT / "wetlab30_scored.csv", index=False, encoding="utf-8-sig")
 
 w("")
-w("=" * 150)
-w("=== 30 对 × 5 模型（按 n_ge099 降序, 再按均值降序）===")
-w("=" * 150)
-hdr = "%-3s %-38s %-9s %-9s %-9s %-9s %-9s %-9s %-5s %-9s" % (
-    "Rk", "组合", "M0", "M1", "M2", "M3", "M4", "均值", "≥.99", "旧模型")
+w("=" * 120)
+w("=== 30 对 × M0(411-only)（按 n_ge099 降序, 再按 M0 降序）===")
+w("=" * 120)
+hdr = "%-3s %-38s %-9s %-5s %-9s" % ("Rk", "组合", "M0", "≥.99", "旧模型")
 w(hdr)
-w("-" * 150)
+w("-" * 120)
 for _, r in res.iterrows():
-    w("%-3d %-38s %-9.4f %-9.4f %-9.4f %-9.4f %-9.4f %-9.4f %-5d %-9.4f" % (
-        r["Rank"], str(r["组合"])[:38], r.M0_411only, r.M1_w0p1, r.M2_w0p2,
-        r.M3_w0p3, r.M4_w1p0, r["均值"], r.n_ge099,
+    w("%-3d %-38s %-9.4f %-5d %-9.4f" % (
+        r["Rank"], str(r["组合"])[:38], r["M0_411only"], r["n_ge099"],
         pd.to_numeric(r["旧模型分"], errors="coerce")))
 
 w("")
 w("=== 分档统计 ===")
-for tag in mtags:
-    w("  %-11s >=0.99: %2d | >=0.95: %2d | >=0.9: %2d | >=0.5: %2d | 中位 %.4f" % (
-        tag, int((res[tag] >= 0.99).sum()), int((res[tag] >= 0.95).sum()),
-        int((res[tag] >= 0.9).sum()), int((res[tag] >= 0.5).sum()), res[tag].median()))
+w("  M0_411only  >=0.99: %2d | >=0.95: %2d | >=0.9: %2d | >=0.5: %2d | 中位 %.4f" % (
+    int((res["M0_411only"] >= 0.99).sum()), int((res["M0_411only"] >= 0.95).sum()),
+    int((res["M0_411only"] >= 0.9).sum()), int((res["M0_411only"] >= 0.5).sum()),
+    res["M0_411only"].median()))
 
 w("")
-w("=== 五模型共识 ===")
-for k in range(5, -1, -1):
-    sub = res[res["n_ge099"] == k]
-    if len(sub):
-        w("  %d/5 个模型 >=0.99 : %d 对   %s" % (
-            k, len(sub), ", ".join(sub["组合"].head(6).tolist())))
-w("")
-w("=== 全部5个模型都 >=0.9 的对 ===")
-five = res[res["n_ge09"] == 5]
-w("  对数: %d" % len(five))
-for _, r in five.iterrows():
-    w("  %-40s 均值 %.4f | M0 %.4f | 旧 %.4f" % (
-        r["组合"], r["均值"], r.M0_411only, pd.to_numeric(r["旧模型分"], errors="coerce")))
+w("=== M0 >= 0.9 的对 ===")
+hi = res[res["n_ge09"] == 1]
+w("  对数: %d" % len(hi))
+for _, r in hi.iterrows():
+    w("  %-40s M0 %.4f | 旧 %.4f" % (
+        r["组合"], r["M0_411only"], pd.to_numeric(r["旧模型分"], errors="coerce")))
 
 w("")
 w("已写出: wetlab30_scored.csv")

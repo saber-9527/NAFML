@@ -130,7 +130,6 @@ Bundled in this repository:
 
 * `data/411_51drugs_smiles.csv` — SMILES of the 51 training drugs (fingerprint baseline)
 * `data/reaction_subsystem_mapping.csv` — reaction → iJO1366 subsystem map (SHAP aggregation)
-* `data/ext_157_nonadd_raw.npz` — 157-pair external non-additive block
 * `data/wetlab/` — designed panels, model scores and literature-audit tables (8 CSVs)
 
 Obtained separately and placed under `data/`:

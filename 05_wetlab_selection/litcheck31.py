@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-litcheck31.py —— 对"均值>=0.9"的 31 对全部做文献核查（含本地已有记录交叉比对）
+litcheck31.py —— 对 M0(411-only) >= 0.9 的候选全部做文献核查（含本地已有记录交叉比对）
 
 对每对查：
   1. 本地已有核查记录（NEW_candidates_litcheck_v2.csv / hub6_litcheck.csv）
@@ -102,9 +102,8 @@ def q_or(names, field=None):
 
 # ---------- 31 对 ----------
 d = pd.read_csv(DATA / "wetlab" / "multi_model_candidates_annotated.csv", encoding="utf-8-sig")
-mt = ["M0_411only", "M1_w0p1", "M2_w0p2", "M3_w0p3", "M4_w1p0"]
-c31 = d[d["mean_prob"] >= 0.9].sort_values("mean_prob", ascending=False)
-w("均值>=0.9 的候选: %d 对" % len(c31))
+c31 = d[d["M0_411only"] >= 0.9].sort_values("M0_411only", ascending=False)
+w("M0(411-only)>=0.9 的候选: %d 对" % len(c31))
 
 # ---------- 本地已有记录 ----------
 local = {}
@@ -139,7 +138,7 @@ for _, r in c31.iterrows():
     k = frozenset([norm(a), norm(b)])
     A, B = SYN.get(a, [a]), SYN.get(b, [b])
     w("=" * 100)
-    w("### %s + %s   (均值 %.4f, n_panel=%d)" % (a, b, r["mean_prob"], r["n_panel"]))
+    w("### %s + %s   (M0 %.4f, n_panel=%d)" % (a, b, r["M0_411only"], r["n_panel"]))
     if k in local:
         w("  [本地已有记录] %s" % " | ".join(local[k]))
 
@@ -172,7 +171,7 @@ for _, r in c31.iterrows():
     for e in ev[:4]:
         w("    * " + e)
 
-    rows.append({"pair": "%s + %s" % (a, b), "mean": r["mean_prob"], "min": r["min_prob"],
+    rows.append({"pair": "%s + %s" % (a, b), "mean": r["M0_411only"],
                  "n_panel": r["n_panel"], "pm_and": c1, "pm_outcome": c2,
                  "pm_ecoli": c3, "epmc_ta": c4,
                  "local": " | ".join(local.get(k, [])), "n_ev": len(ev),
@@ -185,7 +184,7 @@ t.to_csv(OUT / "litcheck31.csv", index=False, encoding="utf-8-sig")
 
 w("")
 w("=" * 110)
-w("=== 31 对汇总 ===")
+w("=== 候选汇总 ===")
 w("=" * 110)
 w("%-34s %-8s %-7s %-8s %-8s %-8s %-9s %s" % (
     "pair", "mean", "npanel", "PM_AND", "PM结局", "PM_EC", "EPMC_TA", "本地记录"))
