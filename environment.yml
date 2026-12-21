@@ -13,8 +13,7 @@ dependencies:
   - joblib
   - matplotlib
   - scipy
+  - rdkit
   - pip
   - pip:
       - xgboost
-      - lightgbm
-      - shap

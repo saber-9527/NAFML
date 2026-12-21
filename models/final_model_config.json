@@ -1,0 +1,66 @@
+{
+ "generated": "2026-09-27 21:40:40",
+ "frozen_configuration": {
+  "representation": "nonadd_raw",
+  "K": 580,
+  "model": "XGB"
+ },
+ "seeds": {
+  "frozen_seed": 42,
+  "inner_cv": "StratifiedKFold(5, shuffle=True, random_state=42)"
+ },
+ "training_data": {
+  "n_pairs": 411,
+  "n_synergy": 168,
+  "n_antagonism": 243,
+  "labels_source": "metadata_merged.csv INTERSECT non_additive_matrix",
+  "feature_source": "model_benchmark/features/feature_blocks.npz (key: current__nonadd_raw)",
+  "row_order": "sorted drug_pair"
+ },
+ "preprocessing": {
+  "order": "zero-variance -> frequency(RAW) -> row-wise L1 over survivors -> F-test ranking -> top-K",
+  "zero_var_tol": 0.0,
+  "change_threshold": 1e-06,
+  "min_frequency_ratio": 0.1,
+  "min_frequency_absolute": 5,
+  "frequency_threshold_used": 41,
+  "n_raw_features": 2583,
+  "n_after_filter": 973,
+  "K": 580,
+  "clip_and_scaler": "NOT applied (XGB spec has scaled=False)"
+ },
+ "hyperparameter_search": {
+  "grid": {
+   "n_estimators": [
+    300.0,
+    800.0
+   ],
+   "max_depth": [
+    3.0,
+    6.0
+   ]
+  },
+  "protocol": "GridSearchCV(StratifiedKFold(5, shuffle, seed=42), scoring=roc_auc)",
+  "best": {
+   "max_depth": 6.0,
+   "n_estimators": 300.0
+  },
+  "best_cv_roc_auc": 0.7889312543199097,
+  "note": "the grid, seed and protocol are the FROZEN ones; only the final fit on all 411 pairs is new (the standard deployment step)"
+ },
+ "development_selection_counts_for_this_model": {
+  "{\"max_depth\": 3.0, \"n_estimators\": 300.0}": 3,
+  "{\"max_depth\": 3.0, \"n_estimators\": 800.0}": 6,
+  "{\"max_depth\": 6.0, \"n_estimators\": 800.0}": 4,
+  "{\"max_depth\": 6.0, \"n_estimators\": 300.0}": 3
+ },
+ "in_sample_roc_auc_sanity_only": 1.0,
+ "checksums_sha256_16": {
+  "FINAL_MODEL.joblib": "00f29fa5fdf1fb65",
+  "final_feature_list.csv": "3e6fe8a9007fe19e",
+  "reaction_index.json": "d63bdcd45f30e40d",
+  "run_benchmark.py": "ca6e144988d51427",
+  "phase3_feature_blocks.npz": "939b2cc5e4cb9d69",
+  "pair_stratified_splits.json": "339ffef0a04ec5cb"
+ }
+}

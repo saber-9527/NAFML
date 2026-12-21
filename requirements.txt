@@ -4,13 +4,11 @@ pandas>=2.0
 numpy>=1.24
 scikit-learn>=1.3
 xgboost>=2.0
-lightgbm>=4.0          # used by ml_svm.py
-openpyxl>=3.1          # xlsx read/write
-joblib>=1.3
-matplotlib>=3.7        # visualization
-shap>=0.44             # interpretability for ml_best_model_analysis.py
 scipy>=1.10
+joblib>=1.3
+openpyxl>=3.1          # xlsx read/write
+rdkit>=2023.9          # molecular fingerprints (ECFP4 / MACCS) for the structure baseline
+matplotlib>=3.7        # visualization
 
-# Solvers (required for the MOMA QP; install at least one)
-gurobi>=10.0           # Recommended: commercial / academic license
-# optlang>=1.8         # COBRApy default (GLPK)
+# Solver: the MOMA step here is the linear (L1-norm) variant, i.e. an LP that the
+# default GLPK backend solves. No commercial solver is required.

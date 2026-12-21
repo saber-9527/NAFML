@@ -1,114 +1,121 @@
-# E. coli Antibiotic Combination Synergy Prediction
+# NAFML: Non-additive Flux Machine Learning Predicts Antibiotic Synergy in E. coli
 
-A workflow for predicting **antibiotic combination synergy in *E. coli* (K-12, iJO1366)** built on **MOMA / iMAT flux balance analysis** and **machine learning**.
+A workflow for predicting **antibiotic combination synergy in _E. coli_ (K-12, iJO1366)** from the pathogen's metabolic response to drug perturbation, built on **genome-scale metabolic modelling (linear L1-MOMA)** and **machine learning**.
 
-Starting from gene fitness data, the pipeline uses metabolic network simulation (MOMA) to derive the flux perturbation of each drug combination, builds a non-additive flux feature matrix, trains classification/regression models to predict combination synergy, and finally selects candidate combinations suitable for wet-lab validation.
+Starting from 106 single-drug gene-fitness profiles, NAFML synthesizes combination perturbation profiles under the conservative averaging rule (R4), constrains the iJO1366 GEM and solves the perturbed steady state by linear (L1-norm) MOMA, and derives **non-additive flux features** (combination perturbation minus the two single-drug perturbations). A nested-cross-validated classifier over the top 580 reactions predicts combination synergy, and every prediction can be attributed to specific reactions and pathways via TreeSHAP. On 411 experimentally labelled pairs the frozen XGBoost model reaches a pooled out-of-fold **ROC-AUC of 0.798** (PR-AUC 0.719, MCC 0.412, accuracy 0.720), above an ECFP4 molecular-fingerprint baseline (0.713) trained on the same labels. Prospective testing of 30 designed combinations plus one positive control confirmed **11 synergistic pairs** (3.1–400-fold MIC reduction).
 
-> **Sign convention: `score < 0` = synergy, `score > 0` = antagonism.** This is easy to
-> invert by accident, so verify it against the source paper's `Interacion sign` column
-> before interpreting any score in this repo.
+> **Sign convention: `score < 0` = synergy, `score > 0` = antagonism.** Verified against the source paper's `Interacion sign` column (n = 381).
 
 ## Pipeline overview
 
 ```
-Gene fitness data
+Single-drug gene-fitness profiles (106 drugs; ECK → b-number mapping)
     │
     ▼
-┌─────────────────────────────────────────────────┐
-│ 01_flux_simulation     MOMA / iMAT flux simulation│
-│   (iJO1366 + GPR parsing + pfba/moma/iMAT)        │
-└─────────────────────────────────────────────────┘
-    │  Per combination: _FLUX.csv (2583 reactions × ΔFlux)
-    ▼
-┌─────────────────────────────────────────────────┐
-│ 02_feature_matrix      Non-additive feature matrix │
-│   ΔFlux_combo - ΔFlux_A - ΔFlux_B                 │
-│   Zero-variance / frequency filter + L1 row norm   │
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ Combination rule R4 (conservative averaging)         │
+│   same direction → mean; opposite direction → min    │
+│   C(106,2) = 5,565 combined perturbation profiles    │
+└──────────────────────────────────────────────────────┘
     │
     ▼
-┌─────────────────────────────────────────────────┐
-│ 03_model_training      Model training & deployment │
-│   Logistic Regression (L1/L2), XGBoost, RF,        │
-│   Ridge/GBR regression, nested cross-validation    │
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ 01_flux_simulation     iJO1366 + linear L1-MOMA      │
+│   sigmoid activity [0.5,1.0] → GPR → directional     │
+│   bounds → pFBA reference → L1-MOMA                  │
+│   5,672 conditions: 5,565 pairs + 106 singles + 1 WT │
+└──────────────────────────────────────────────────────┘
+    │  Per condition: 2,583-dim steady-state flux vector
+    ▼
+┌──────────────────────────────────────────────────────┐
+│ Feature construction (model_benchmark)               │
+│   na_r = ΔAB_r − ΔA_r − ΔB_r   (Δ = v − v_ref)       │
+│   411 × 2,583 labelled feature matrix                │
+│   fold-wise: zero-variance → frequency → row L1 →    │
+│   ANOVA F ranking → Top-K = 580                      │
+└──────────────────────────────────────────────────────┘
     │
     ▼
-┌─────────────────────────────────────────────────┐
-│ 04_model_evaluation    Evaluation & interpretability│
-│   5-fold CV, ROC/PR-AUC, MCC, SHAP, ext. validation│
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ 03_model_training      Nested CV + frozen model      │
+│   LR / RF / XGB / SVM; outer 5-fold × 5 reps,        │
+│   inner 5-fold; frozen XGB (K=580)                   │
+└──────────────────────────────────────────────────────┘
     │
     ▼
-┌─────────────────────────────────────────────────┐
-│ 05_wetlab_selection    Wet-lab candidate selection │
-│   Pharmacology review + training coverage          │
-│   + literature exclusion + diversity              │
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ 04_model_evaluation    ROC/PR-AUC, MCC, DeLong,      │
+│   paired bootstrap, BH-FDR; TreeSHAP attribution;    │
+│   ECFP4 fingerprint baseline                         │
+└──────────────────────────────────────────────────────┘
     │
     ▼
-Wet-lab validation → relabel → retrain (active-learning loop)
+┌──────────────────────────────────────────────────────┐
+│ 05_wetlab_selection    Rank all 5,565 pairs →        │
+│   literature audit (flag only) → availability →      │
+│   30 designed combinations + 1 positive control      │
+└──────────────────────────────────────────────────────┘
+    │
+    ▼
+Wet-lab MIC-fold assay → 11/30 synergistic (3.1–400-fold MIC reduction)
 ```
 
 ## Repository layout
 
 ```
-├── 01_flux_simulation/       # MOMA/iMAT flux simulation
-│   ├── flux_ml_pipeline.py        # MOMA→features pipeline v1 (MIN_ACTIVITY=0.5)
-│   ├── flux_ml_pipeline_v2.py     # MOMA→features pipeline v2 (MIN_ACTIVITY=0.3, tighter)
-│   ├── run_moma_5154.py           # Batch MOMA, 300 combos/batch to avoid OOM
-│   ├── run_new_combos.py          # Incremental run for newly added combos
-│   ├── single_drug_moma.py        # Single-drug MOMA + non-additive effects
-│   ├── imat-new.py / imat_pairs_new2.py  # iMAT alternative method
-│   └── gimme.py                   # GIMME algorithm implementation
-├── 02_feature_matrix/        # Feature matrix construction
-│   ├── step3_only.py / step3_only_filtered.py   # Rebuild non-additive matrix
-│   ├── build_feature_matrix_only.py             # Build from existing results
-│   ├── build_combination_features.py            # Combination features (reaction→subsystem)
-│   ├── build_v2_and_benchmark.py                # v2 matrix + comparison
-│   └── merge_and_benchmark.py                   # Merge old & new data
-├── 03_model_training/        # Model training & deployment
-│   ├── final_model_train.py      # Two-stage final model training
-│   ├── train_regression.py       # Continuous-score regression (Ridge/GBR)
-│   └── predict_all_combos.py     # Predict all combos with saved models
-├── 04_model_evaluation/      # Evaluation & interpretability
-│   ├── ml_benchmark.py / ml_svm.py            # Multi-model benchmark
-│   ├── benchmark_nonadditive.py               # LR/RF/XGB comparison
-│   ├── benchmark_compact_vs_full.py           # Feature-subset comparison
-│   ├── feature_sweep.py / _save_results.py    # Feature-count sweep
-│   ├── ml_best_model_analysis.py              # SHAP interpretability
-│   ├── external_validation.py                 # Cross-study validation
-│   └── single_feature_test.py                 # Single-feature diagnostics
-├── 05_wetlab_selection/      # Wet-lab candidate selection
-│   ├── full_review.py            # Full pharmacology review
-│   ├── prescreen_candidates.py   # Prescreening pipeline
-│   ├── review_predictions.py     # Candidate annotation
-│   ├── clean_drug_table.py       # Clean combination table
-│   └── final_wetlab_selection.py # Final candidates
+├── 01_flux_simulation/       # GEM constraint + L1-MOMA flux simulation
+│   ├── flux_ml_pipeline.py        # fitness → sigmoid activity → GPR → bounds → MOMA
+│   ├── run_moma_5154.py           # Batch combination MOMA (300 combos/batch, OOM-safe)
+│   ├── single_drug_moma.py        # Single-drug MOMA (106 profiles, cached for reuse)
+│   ├── gene_rules.py              # R1–R4 combination rules (R4 = current / conservative averaging)
+│   └── run_labeled_rules_moma.py  # Rule-sensitivity flux runs (411 labelled pairs × rules)
+├── 03_model_training/        # Frozen model + prediction
+│   └── predict_all_frozen.py      # Score the prediction space with the frozen model
+├── 04_model_evaluation/      # Interpretability and structural baseline
+│   ├── run_shap_attribution.py    # Exact TreeSHAP reaction/subsystem attribution
+│   └── train_ecfp4or_xgb.py       # ECFP4-OR fingerprint baseline (same 411 pairs)
+├── 05_wetlab_selection/      # Candidate audit + panel design
+│   ├── litcheck31.py              # Literature audit of top candidates (flag only)
+│   ├── score_wetlab30.py          # Rescore the designed panel with the frozen model
+│   └── build_v6_design.py         # Final panel design (availability + mechanism coverage)
 ├── 06_utils/                 # Utilities
-│   ├── xlsx_to_csv.py            # _FLUX.xlsx → _FLUX.csv
-│   └── run_moma_loop.ps1         # Batch loop script (OOM-safe restart)
-├── models/                   # Deployed models
-│   ├── best_logreg_pipeline_enhanced.joblib   # 199-sample L1 model (968 features)
-│   ├── pipeline_compact.joblib                # 411-sample Compact model (120 features)
-│   ├── pipeline_full.joblib                   # Full model (800 features)
-│   ├── regression_model.joblib / regression_scaler.joblib  # Regression model
-│   ├── svm_reaction_synergy_with_features.pkl # SVM model
-│   └── iJO1366.json                          # E. coli K-12 metabolic model
-├── notebooks/                # Core Jupyter Notebooks
-└── data/                     # Data directory (add your own, see below)
+│   ├── xlsx_to_csv.py             # _FLUX.xlsx → _FLUX.csv
+│   └── run_moma_loop.ps1          # Batch loop script (OOM-safe restart, Windows)
+├── model_benchmark/          # Benchmarking suite (nested CV, rule and representation comparisons)
+│   ├── scripts/
+│   │   ├── build_features.py      # Fold-wise preprocessing + Top-K feature blocks
+│   │   ├── run_benchmark.py       # Rule × classifier benchmark on shared folds
+│   │   ├── run_k_sensitivity.py   # Feature-count sweep (K = 30–900)
+│   │   └── paired_statistics.py   # DeLong / paired bootstrap / BH-FDR
+│   ├── rule_comparison_4models/   # R1–R4 × LR/RF/XGB/SVM on identical nested-CV folds
+│   ├── representation_comparison/ # v / Δ / na / cat representations at K=580
+│   ├── final_model_selection/     # Outer 5×5 / inner 5-fold; K + classifier selection
+│   ├── final_model_freeze/        # Freeze XGB (K=580) on all 411 labelled pairs
+│   ├── configs/                   # Reaction index, split config, legacy feature list
+│   ├── splits/                    # Pair-stratified and drug-disjoint fold definitions
+│   └── features/                  # Rebuilt feature blocks (.npz, git-ignored)
+├── models/                   # Frozen artifacts
+│   ├── FINAL_MODEL.joblib         # Frozen XGB (K=580) + column indices + hyperparameters
+│   ├── final_feature_list.csv     # The 580 selected reaction IDs (ranked)
+│   ├── reaction_index.json        # Canonical 2,583-reaction order
+│   ├── final_model_config.json    # Full config, seeds, provenance, checksums
+│   └── iJO1366.json               # E. coli K-12 metabolic model
+├── notebooks/                # Core Jupyter notebook (merge_new_combo_genes.ipynb, the R4 rule)
+└── data/                     # Bundled inputs and data directory (see below)
 ```
 
 ## Environment & dependencies
 
-Python 3.11 + Miniforge. Core dependencies are listed in `requirements.txt`. Flux simulation needs a QP solver:
+Python 3.11 + Miniforge. Core dependencies are listed in `requirements.txt` (cobra, numpy, pandas, scipy, scikit-learn, xgboost, joblib, openpyxl, rdkit, matplotlib).
 
-| Solver | Purpose |
-|--------|---------|
-| **Gurobi** (recommended) | QP solving for MOMA; requires commercial/academic license |
-| GLPK / osqp | Fallback solvers (v1 pipeline) |
+The MOMA variant used here is linear (L1 norm), i.e. a linear program, solved by GLPK (COBRApy's default). It has been verified bit-identical to Gurobi on production outputs (max |Δflux| = 0 over all 2,583 reactions).
 
-```bash
+| Solver             | Purpose                                                        |
+| ------------------ | -------------------------------------------------------------- |
+| **GLPK** (default) | LP solving for linear L1-MOMA; verified equivalent to Gurobi   |
+| Gurobi (optional)  | Alternative LP solver; requires commercial/academic license    |
+
+```
 conda env create -f environment.yml   # or: pip install -r requirements.txt
 conda activate ecoli-synergy
 ```
@@ -117,19 +124,27 @@ conda activate ecoli-synergy
 
 ### 1. Data preparation
 
-Put the data files in `data/` (this corresponds to the `../data/` paths in the code):
+All scripts resolve inputs as `<repo>/data/...`, i.e. `../data/` relative to the script directories.
 
-- Gene fitness CSVs (e.g. `gene_combo-2/`)
-- Single-drug / combination MOMA results (`continuous_bounded_moma_single/`, `continuous_bounded_moma_all/`)
-- Training labels `metadata_merged.csv`
-- Literature data `1-ecoli.xlsx` (Nature Communications 2020, Supplementary Table 2)
-- External-validation data `desktop_new_pairs.xlsx` — see [Data sources](#data-sources)
-  for provenance and the **sign convention**, which is easy to get backwards.
+Bundled in this repository:
+
+* `data/411_51drugs_smiles.csv` — SMILES of the 51 training drugs (fingerprint baseline)
+* `data/reaction_subsystem_mapping.csv` — reaction → iJO1366 subsystem map (SHAP aggregation)
+* `data/ext_157_nonadd_raw.npz` — 157-pair external non-additive block
+* `data/wetlab/` — designed panels, model scores and literature-audit tables (8 CSVs)
+
+Obtained separately and placed under `data/`:
+
+* Single-drug gene-fitness CSVs (`single-moma-input/`, 106 profiles) and the `ECK.csv` mapping table (ECK → b-number; a mapping table, not a fitness profile, excluded from combination building)
+* Combination gene-fitness profiles (`gene_combo-2/`)
+* MOMA flux results (`continuous_bounded_moma_single/`, `continuous_bounded_moma_all/`)
+* Training labels `metadata_merged.csv` (411 pairs; `label = 1` = synergy)
+* Source literature table `1-ecoli.xlsx` (Brochado et al., _Nature_ 2018, supplementary) for sign verification
 
 ### 2. Flux simulation
 
-```bash
-# Single-drug MOMA
+```
+# Single-drug MOMA (106 profiles; solved once and cached for all combinations)
 python 01_flux_simulation/single_drug_moma.py
 
 # Batch combination MOMA (300/batch; use the PS1 loop on Windows to avoid OOM)
@@ -137,103 +152,87 @@ python 01_flux_simulation/run_moma_5154.py
 ./06_utils/run_moma_loop.ps1        # PowerShell
 ```
 
-### 3. Feature matrix
+### 3. Combination rules & feature matrix
 
-```bash
-python 02_feature_matrix/step3_only.py
+The R4 conservative averaging rule is implemented in `combine_genes`
+(`notebooks/merge_new_combo_genes.ipynb`): same-direction responses take the mean,
+opposite-direction responses take the minimum.
+
+```
+python model_benchmark/scripts/build_features.py                    # non-additive matrix + fold-wise blocks
+python model_benchmark/rule_comparison_4models/scripts/run_rule_comparison.py   # R1–R4 comparison (Supporting Information Table 1)
+python model_benchmark/representation_comparison/scripts/build_representations.py
+python model_benchmark/representation_comparison/scripts/run_representation_comparison.py
 ```
 
-### 4. Model training & prediction
+### 4. Model selection, training & prediction
 
-```bash
-python 03_model_training/final_model_train.py   # Train
-python 03_model_training/predict_all_combos.py  # Predict all combos
+```
+python model_benchmark/final_model_selection/scripts/run_final_selection.py   # nested CV: K + classifier selection
+python model_benchmark/final_model_freeze/scripts/train_final_model.py        # freeze XGB (K=580) on all 411 pairs
+python 03_model_training/predict_all_frozen.py                                # score the prediction space
 ```
 
-### 5. Wet-lab candidates
+### 5. Evaluation & wet-lab candidates
 
-```bash
-python 05_wetlab_selection/full_review.py
-python 05_wetlab_selection/final_wetlab_selection.py
+```
+python model_benchmark/scripts/paired_statistics.py   # DeLong / paired bootstrap / BH-FDR
+python 04_model_evaluation/run_shap_attribution.py    # exact TreeSHAP attribution (reactions + subsystems)
+python 04_model_evaluation/train_ecfp4or_xgb.py       # fingerprint baseline
+python 05_wetlab_selection/litcheck31.py              # literature audit (flags only)
+python 05_wetlab_selection/score_wetlab30.py          # rescore the designed panel
+python 05_wetlab_selection/build_v6_design.py         # final panel design
 ```
 
 ## Key methods & parameters
 
-| Stage | Method | Key parameters |
-|-------|--------|----------------|
-| Flux simulation | MOMA (soft gene-activity constraint) | MIN_ACTIVITY=0.5 (v1) / 0.3 (v2), SLACK_FACTOR=0.5, ACTIVITY_THRESHOLD=0.8 |
-| Alternative | iMAT, GIMME | kappa/rho/epsilon |
-| Features | Non-additive ΔFlux = Combo − A − B | Zero-variance filter + frequency filter (≥10%) + L1 row norm + StandardScaler |
-| Classification | Logistic Regression (L1/L2), XGBoost, RF, SVM | Nested CV, stratified 5-fold |
-| Regression | Ridge, GradientBoosting | Continuous Interaction Score |
-| Selection | Pharmacology review + training coverage + literature exclusion | M2 probability tiers + diversity |
+| Stage            | Method                                                        | Key parameters                                                                                   |
+| ---------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Combination rule | R4 conservative averaging: mean if a·b > 0, min if a·b ≤ 0    | Selected from R1–R4 by downstream nested-CV ROC-AUC (highest under all four classifiers)         |
+| Activity mapping | Sigmoid + linear rescale; GPR AND = min, OR = max             | k = 1, θ = 0; [x_min, x_max] = [0.5, 1.0]; uncovered genes default to activity 1.0               |
+| Flux simulation  | pFBA reference + directional bounds + linear L1-MOMA          | Reference growth 0.9824 h⁻¹; slack 1e-6; MIN_ACTIVITY=0.5, ACTIVITY_THRESHOLD=0.8, WT_FLUX_THRESHOLD=0.01, SLACK_FACTOR=0.5 |
+| Features         | Non-additive flux na_r = ΔAB − ΔA − ΔB (2,583 reactions)      | Zero-variance + frequency filter (≥10%, \|x\| > 1e-6) + row-wise L1 + ANOVA F ranking → Top-K=580 |
+| Classification   | LR / RF / XGB / SVM, nested cross-validation                  | Outer 5-fold × 5 repetitions (25 folds), inner 5-fold; frozen XGB max_depth=6, n_estimators=300, seed 42 |
+| Statistics       | DeLong test; paired bootstrap; Benjamini–Hochberg FDR         | Bootstrap N = 2,000, seed 42; conclusions drawn on adjusted q values                             |
+| Interpretability | Exact TreeSHAP + iJO1366 subsystem aggregation                | 580 reactions; top reactions PPK2, EX_g3pg_e, GRXR                                               |
+| Fingerprint base | ECFP4 (1024-bit, Morgan r=2) bitwise OR + XGBoost             | 4:1 stratified split, seed 60 (328 train / 83 test)                                              |
+| Selection        | Literature audit (flag only) + availability + mechanism cover | Adjuvant at 1/4 × its own MIC; readout = fold reduction of the partner drug's MIC                |
 
-## Score sign convention — read before interpreting any score
+## Score sign convention
 
 **In this project's data, `score < 0` means SYNERGY and `score > 0` means ANTAGONISM.**
 
-This is the single easiest thing to get backwards, and getting it backwards silently
-inverts every conclusion. It is verified with zero exceptions against the source
-paper's own `Interacion sign` column (`1-ecoli.xlsx`, Supplementary Table 2, n = 381):
+Verified against the source paper's own `Interacion sign` column (Brochado et al., _Nature_ 2018, supplementary; n = 381):
 
-| `Interacion score` | `Interacion sign` | count |
-|---|---|---|
-| < 0 | Synergy | 161 |
-| > 0 | Antagonism | 220 |
+| Interacion score | Interacion sign | count |
+| ---------------- | --------------- | ----- |
+| < 0              | Synergy         | 161   |
+| > 0              | Antagonism      | 220   |
 
-A sanity check: `Trimethoprim + Sulfamonomethoxine = −0.500` and is labelled Synergy —
-the classic folate double-block, as expected.
+A sanity check: `Trimethoprim + Sulfamonomethoxine = −0.500` and is labelled Synergy — the classic folate double-block, as expected.
 
 Consequently:
 
-| Quantity | Meaning |
-|---|---|
-| `label = 1` in `metadata*.csv` | synergy (`label = 0` = antagonism) |
-| `proba_199_model`, `proba_411_model` | **P(synergy)** — column names are accurate |
-| Ranking candidates | sort by **descending** `proba_411_model` |
-
-Both literature sources used here share this direction (84 % directional agreement
-on the 19 drug pairs they have in common).
+| Quantity                       | Meaning                                     |
+| ------------------------------ | ------------------------------------------- |
+| label = 1 in metadata*.csv     | synergy (label = 0 = antagonism)            |
+| model score (predict_proba)    | **P(synergy)**                              |
+| Ranking candidates             | sort by **descending** model score          |
 
 ## Data sources
 
-- **iJO1366**: genome-scale metabolic model of *E. coli* K-12 MG1655 (Orth et al., 2011)
-- **Gene fitness**: large-scale gene-knockout fitness data
-- **Training labels** (`metadata_merged.csv`, 411 pairs × 51 drugs):
-  high-throughput drug-interaction screen from *Nature Communications* 2020
-  (BW25113 / iAi1 strains), file `1-ecoli.xlsx` Supplementary Table 2.
-  Labels are **experimental**, not model output — verified against the raw
-  interaction scores with zero exceptions.
-- **External validation** (`desktop_new_pairs.xlsx`):
-  Chandrasekaran et al., *Chemogenomics and orthology-based design of antibiotic
-  combination therapies*, **Mol Syst Biol 12:872 (2016), Dataset EV1**
-  (published file `MSB-12-872-s003.xlsx`). 170 published rows plus one manual row
-  (`AMK + CEF`): **153 map onto the MOMA drug set**, 18 involve `H22` which is not
-  in that set. 85 of the 153 duplicate a training pair (deduplicated by
-  `merge_and_benchmark.py`; the cross-platform comparison is written to
-  `external_vs_train_labels.csv`).
-
-  ⚠️ Three caveats when using this file:
-  - Abbreviations must be expanded before matching MOMA output. **`CEF` = CEFOXITIN,
-    not Cefsulodin** — confirmed by matching against the Nature Communications sign
-    column (CEFOXITIN agrees 84 %, CEFSULODIN 73 %). Getting this wrong silently
-    drops 79 of the 153 usable pairs.
-  - The scores saturate at `4.3940` (four pairs share this exact value) and `H22`
-    scores 2.0–4.4 against all 18 of its partners, which is a hub artefact rather
-    than 18 genuine synergies. Prefer Spearman correlation against the continuous
-    score over hard binary MCC.
-  - The two platforms agree on only **88 %** of the 85 shared pairs. Treat
-    disagreements as measurement noise, not as labels to "correct".
-- **Not experimental — do not use for validation**: `MSB-12-872-s004.xlsx`
-  (Dataset EV2, 2627 pairs × 73 drugs × 3 species) contains **INDIGO model
-  predictions**, not measurements. `MSB-12-872-s005.xlsx` (EV3) holds the gene
-  rankings INDIGO uses internally.
+* **iJO1366**: genome-scale metabolic model of _E. coli_ K-12 MG1655 (Orth et al., 2011; BiGG Models, King et al., 2016). 1,367 genes, 2,583 reactions, 1,805 metabolites, 39 subsystems.
+* **Gene fitness**: Nichols et al., _Cell_ 2011, _Phenotypic Landscape of a Bacterial Cell_ (Keio single-gene deletion collection, Baba et al., 2006): growth fitness across 324 treatment conditions. Only single-drug antibiotic/small-molecule conditions were retained (intermediate dose for multi-dose drugs), giving **106 profiles**. ECK (EcoCyc) identifiers were mapped to BiGG b-numbers (3,979 → 3,798 genes); 1,248 of the 1,367 GEM genes are constrained, the remaining 119 keep default activity 1.0.
+* **Training labels** (`metadata_merged.csv`, 411 pairs × 51 drugs): the _E. coli_ BW25113 double-drug combination screen of Brochado et al., _Nature_ 2018 (4×4 dose matrices, Bliss independence scoring). 168 synergistic (label = 1), 243 antagonistic (label = 0). Labels are experimental (not model output), verified against the raw interaction scores, and deduplicated by canonical drug-pair keys.
 
 ## Notes
 
-- All code uses relative paths (`../data/`, `../models/`); place the data in the corresponding directories first
-- MOMA solving depends on Gurobi; without a license some scripts fall back to the default solver
-- `run_moma_loop.ps1` is a Windows PowerShell script; use an equivalent shell loop on Linux
+* All code uses relative paths (`../data/`, `../models/`); place the data in the corresponding directories first.
+* Linear L1-MOMA is an LP, solved by GLPK. Single-drug flux distributions are solved once and cached for reuse by all combinations involving that drug.
+* `run_moma_loop.ps1` is a Windows PowerShell script; use an equivalent shell loop on Linux.
+* Model scores rank candidates; they are not calibrated probabilities. Selection is by top-K; a low score is not evidence against a pair.
+* The literature audit flags candidates (previously tested pairs, strain/species, reported interaction); it does not auto-delete.
+* The wet-lab panel contains 30 designed combinations plus one known synergistic positive control (polymyxin B + rifampicin); the control is counted separately from the 30.
 
 ## License
 

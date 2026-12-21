@@ -35,6 +35,15 @@ ml_results*/
 !models/*.joblib
 !models/iJO1366.json
 
+# Outputs written by the shipped scripts (recreated on run)
+data/labeled_rule_moma/
+data/outputs/
+
+# Rebuilt feature blocks (regenerate with model_benchmark/scripts/build_features.py
+# and representation_comparison/scripts/build_representations.py)
+model_benchmark/features/*.npz
+model_benchmark/representation_comparison/features/*.npz
+
 # Gene / single-drug raw data
 gene*/
 mapped-gene*/

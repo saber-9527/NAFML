@@ -1,0 +1,28 @@
+{
+ "seed": 42,
+ "rules": [
+  "current",
+  "dominant",
+  "additive",
+  "mean",
+  "interpolation_0.5"
+ ],
+ "n_pairs": 411,
+ "label_counts": {
+  "synergy": 168,
+  "antagonism": 243
+ },
+ "protocols": {
+  "pair_stratified": {
+   "file": "pair_stratified_splits.json",
+   "repeats": 10,
+   "folds": 5
+  },
+  "drug_disjoint": {
+   "file": "drug_disjoint_splits.json",
+   "folds": 5,
+   "chosen_seed": 68
+  }
+ },
+ "note": "Splits are defined on the 411 REAL pairs. The 5 rules reuse the identical fold assignment; a rule must never appear in both train and test for the same pair."
+}
